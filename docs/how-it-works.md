@@ -18,7 +18,7 @@ etc. and nothing is written.
 
 Ghost re-renders HTML it receives, so what comes back can't be compared with
 what was sent. Instead the tool hashes the title plus the rendered HTML (16 hex
-characters of SHA-256) and stores it in the post's *code injection header* as a
+characters of SHA-256), plus the contents of any local images, and stores it in the post's *code injection header* as a
 comment:
 
 ```html

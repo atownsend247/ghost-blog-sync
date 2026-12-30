@@ -38,6 +38,28 @@ On the way to Ghost they become the site's real URLs:
 A `.md` link to something that isn't a post is left as written, and the run
 prints `UNRESOLVED LINKS` for that post so a typo is visible.
 
+## Images
+
+Put image files in the posts folder (a subfolder such as `images/` keeps it
+tidy) and link them relative to it:
+
+```markdown
+![What the diagram shows](images/diagram.png)
+```
+
+A sync uploads each local image to Ghost when it creates or updates the post.
+Full URLs and paths starting with `/` are left as written. Supported types: gif,
+jpg, png, svg, webp.
+
+A missing file, an unsupported type or a path outside the posts folder stops the
+run, including a dry run, before anything is written.
+
+Changing an image file updates the post, even under the same name. Ghost keeps a
+new copy on every upload, so updating a post uploads all its images again and
+leaves the old copies on the server.
+
+Use a space-free file name, or write spaces as `%20`.
+
 ## Hidden comments
 
 HTML comments are stripped before anything is sent, so they can carry notes that

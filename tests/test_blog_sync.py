@@ -4,7 +4,7 @@ import pytest
 
 from blog_sync import cli, commands, config as config_mod
 from blog_sync.config import Config
-from blog_sync.posts import content_hash, load_posts, read_banner, set_banner, to_html
+from blog_sync.posts import content_hash, load_posts, local_images, read_banner, set_banner, to_html
 
 
 class Resp:
@@ -128,6 +128,78 @@ def test_banner_round_trip():
     assert read_banner(with_banner) == ("https://img/x.jpg", "alt text")
     assert read_banner(set_banner(with_banner, None, None)) == (None, None)
     assert set_banner(with_banner, None, None) == text
+
+
+# -- images -------------------------------------------------------------
+
+
+class ImageGhost(FakeGhost):
+    """Records uploads and the posts created or updated."""
+
+    def __init__(self, posts=None):
+        super().__init__(posts)
+        self.uploads = []
+        self.saved = []
+
+    def post(self, url, json=None, files=None, data=None):
+        if url.endswith("/images/upload/"):
+            self.uploads.append(files["file"][0])
+            return Resp(201, {"images": [{"url": f"https://ghost/{files['file'][0]}"}]})
+        self.saved.append(json["posts"][0])
+        return Resp(201)
+
+
+def image_project(tmp_path, body):
+    (tmp_path / "images").mkdir()
+    (tmp_path / "images" / "a b.png").write_bytes(b"one")
+    write(tmp_path, "01-first.md", f"# First\n\n{body}\n")
+    config = Config(tag="T", posts_dir=tmp_path)
+    return config, load_posts(config)
+
+
+def test_local_images_are_uploaded_and_remote_ones_left_alone(tmp_path):
+    body = "![a](images/a%20b.png) ![again](images/a%20b.png) ![r](https://x/y.png) ![s](/content/z.png)"
+    config, posts = image_project(tmp_path, body)
+    ghost = ImageGhost()
+    commands.sync(ghost, "B", config, posts, apply=True)
+    assert ghost.uploads == ["a b.png"]
+    html = ghost.saved[0]["html"]
+    assert html.count('src="https://ghost/a b.png"') == 2
+    assert 'src="https://x/y.png"' in html and 'src="/content/z.png"' in html
+
+
+def test_dry_run_uploads_nothing(tmp_path):
+    config, posts = image_project(tmp_path, "![a](images/a%20b.png)")
+    ghost = ImageGhost()
+    commands.sync(ghost, "B", config, posts, apply=False)
+    assert ghost.uploads == [] and ghost.saved == []
+
+
+def test_changing_an_image_changes_the_hash(tmp_path):
+    config, posts = image_project(tmp_path, "![a](images/a%20b.png)")
+    html = to_html(posts[0]["body_md"], config, posts)
+    images = local_images(html, config)
+    before = content_hash("First", html, images)
+    (tmp_path / "images" / "a b.png").write_bytes(b"two")
+    assert content_hash("First", html, images) != before
+
+
+def test_unchanged_post_does_not_upload_again(tmp_path):
+    config, posts = image_project(tmp_path, "![a](images/a%20b.png)")
+    html = to_html(posts[0]["body_md"], config, posts)
+    digest = content_hash("First", html, local_images(html, config))
+    ghost = ImageGhost(
+        {"first": {"status": "draft", "tags": [{"name": "T"}], "codeinjection_head": f"<!-- blog-sync:{digest} -->"}}
+    )
+    commands.sync(ghost, "B", config, posts, apply=True)
+    assert ghost.uploads == []
+
+
+@pytest.mark.parametrize("src", ["missing.png", "../outside.png", "01-first.md"])
+def test_bad_image_paths_stop_the_run(tmp_path, src):
+    config, posts = image_project(tmp_path, f"![a]({src})")
+    with pytest.raises(SystemExit):
+        commands.sync(None, None, config, posts, apply=False)
 
 
 # -- scheduling ---------------------------------------------------------

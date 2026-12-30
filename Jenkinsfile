@@ -20,6 +20,8 @@
 // two Ghost credentials (ghost-url, ghost-admin-key) are global Jenkins
 // secret-text credentials - see docs/jenkins.md.
 
+@Library('bb-jenkins-shared-lib') _
+
 pipeline {
     agent any
 
@@ -90,6 +92,18 @@ pipeline {
                         uv run blog-sync --apply
                         uv run blog-sync --schedule --apply
                     '''
+                }
+            }
+        }
+
+        // Registers this repo's docs/ with the docs hub (brightbot-docs): adds or updates the entry in
+        // its projects.json and triggers the hub build. No-op when already registered. Non-blocking, so a
+        // hub problem can't fail a release.
+        stage('Register docs') {
+            when { branch 'main' }
+            steps {
+                softFail {
+                    registerDocs()
                 }
             }
         }

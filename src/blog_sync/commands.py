@@ -4,13 +4,21 @@ import sys
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from blog_sync.posts import content_hash, read_banner, set_banner, to_html
+from blog_sync.posts import (
+    IMAGE_TYPES,
+    content_hash,
+    local_images,
+    read_banner,
+    replace_images,
+    set_banner,
+    to_html,
+)
 
 SYNC_RE = re.compile(r"<!-- blog-sync:([0-9a-f]{16}) -->")
 PUBLISH_TZ = ZoneInfo("Europe/London")
 
 
-def _plan(session, base, config, post, html):
+def _plan(session, base, config, post, digest):
     """(action, existing) where action is create/update/unchanged."""
     r = session.get(
         f"{base}/posts/slug/{post['slug']}/",
@@ -23,9 +31,21 @@ def _plan(session, base, config, post, html):
     existing = r.json()["posts"][0]
     m = SYNC_RE.search(existing.get("codeinjection_head") or "")
     has_tag = any(tag["name"] == config.tag for tag in existing.get("tags", []))
-    if m and m.group(1) == content_hash(post["title"], html) and has_tag:
+    if m and m.group(1) == digest and has_tag:
         return "unchanged", existing
     return "update", existing
+
+
+def _upload_image(session, base, path):
+    """Upload one file to Ghost and return its URL."""
+    r = session.post(
+        f"{base}/images/upload/",
+        files={"file": (path.name, path.read_bytes(), IMAGE_TYPES[path.suffix.lower()])},
+        data={"purpose": "image"},
+    )
+    if r.status_code != 201:
+        sys.exit(f"image upload failed for {path.name}: HTTP {r.status_code} {r.text[:300]}")
+    return r.json()["images"][0]["url"]
 
 
 def sync(session, base, config, posts, apply):
@@ -33,17 +53,26 @@ def sync(session, base, config, posts, apply):
     a post's published/draft status alone. With no session (no credentials)
     it only lists the posts; without `apply` it reports what would change."""
     counts = {}
+    uploaded = {}  # file -> Ghost URL, so a shared image is uploaded once
+    # Render everything first, so a bad image path stops the run before any writes.
+    rendered = []
     for p in posts:
         html = to_html(p["body_md"], config, posts)
+        rendered.append((p, html, local_images(html, config)))
+
+    for p, html, images in rendered:
         leftover = re.findall(r'href="([^"]+\.md[^"]*)"', html)
         note = f"  UNRESOLVED LINKS: {leftover}" if leftover else ""
         label = f"{p['number']:02d} {p['slug']:<45} {len(html):>6} chars  {p['title']!r}"
+        if images:
+            note += f"  ({len(images)} local image(s))"
 
         if session is None:
             print(f"[dry-run] {label}{note}")
             continue
 
-        action, existing = _plan(session, base, config, p, html)
+        digest = content_hash(p["title"], html, images)
+        action, existing = _plan(session, base, config, p, digest)
         counts[action] = counts.get(action, 0) + 1
         if action == "unchanged":
             print(f"[unchanged] {label}{note}")
@@ -53,10 +82,15 @@ def sync(session, base, config, posts, apply):
             print(f"[dry-run: would {action}{status}] {label}{note}")
             continue
 
+        urls = {}
+        for src, path in images.items():
+            if path not in uploaded:
+                uploaded[path] = _upload_image(session, base, path)
+            urls[src] = uploaded[path]
         body = {
             "title": p["title"],
-            "html": html,
-            "codeinjection_head": f"<!-- blog-sync:{content_hash(p['title'], html)} -->",
+            "html": replace_images(html, urls),
+            "codeinjection_head": f"<!-- blog-sync:{digest} -->",
         }
         if action == "create":
             body.update(slug=p["slug"], status="draft", tags=[{"name": config.tag}])

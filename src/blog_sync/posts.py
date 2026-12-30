@@ -2,13 +2,25 @@
 import hashlib
 import re
 import sys
+from html import unescape
 from pathlib import Path
+from urllib.parse import unquote
 
 import markdown
 
 POST_RE = re.compile(r"^(\d\d)-(.+)\.md$")
 COMMENT_RE = re.compile(r"<!--.*?-->", re.S)  # internal metadata (e.g. commits covered)
 LINK_RE = re.compile(r'href="([^"#]+)\.md(#[^"]*)?"')
+IMG_RE = re.compile(r'(<img\b[^>]*?\ssrc=")([^"]*)(")')
+REMOTE_RE = re.compile(r"^([a-z][a-z0-9+.-]*:|/)", re.I)  # http:, data:, /content/...
+IMAGE_TYPES = {
+    ".gif": "image/gif",
+    ".jpeg": "image/jpeg",
+    ".jpg": "image/jpeg",
+    ".png": "image/png",
+    ".svg": "image/svg+xml",
+    ".webp": "image/webp",
+}
 BANNER_RE = re.compile(r"\n<!-- banner: (\S+) -->\n")
 BANNER_ALT_RE = re.compile(r"<!-- banner-alt: (.*?) -->\n")
 
@@ -70,5 +82,35 @@ def to_html(body_md, config, posts):
     return LINK_RE.sub(fix_link, html)
 
 
-def content_hash(title, html):
-    return hashlib.sha256(f"{title}\n{html}".encode()).hexdigest()[:16]
+def local_images(html, config):
+    """{src as written in the HTML: file} for every image that is a file in the
+    posts folder. URLs are left out. Exits on a file that can't be uploaded."""
+    images = {}
+    root = config.posts_dir and config.posts_dir.resolve()
+    for m in IMG_RE.finditer(html):
+        src = m.group(2)
+        if not src or REMOTE_RE.match(src):
+            continue
+        path = (root / unquote(unescape(src))).resolve()
+        if not path.is_relative_to(root):
+            sys.exit(f"image {src!r} is outside the posts folder")
+        if not path.is_file():
+            sys.exit(f"image {src!r} not found (looked for {path})")
+        if path.suffix.lower() not in IMAGE_TYPES:
+            sys.exit(f"image {src!r}: unsupported type (use {', '.join(sorted(IMAGE_TYPES))})")
+        images[src] = path
+    return images
+
+
+def replace_images(html, urls):
+    """`html` with each image src found in `urls` swapped for its URL."""
+    return IMG_RE.sub(lambda m: m.group(1) + urls.get(m.group(2), m.group(2)) + m.group(3), html)
+
+
+def content_hash(title, html, images=None):
+    """Hash of what a post sends to Ghost, including the bytes of its local
+    images. Without images it is the same as before images were supported."""
+    digest = hashlib.sha256(f"{title}\n{html}".encode())
+    for src, path in sorted((images or {}).items()):
+        digest.update(f"\n{src}:{hashlib.sha256(path.read_bytes()).hexdigest()}".encode())
+    return digest.hexdigest()[:16]
